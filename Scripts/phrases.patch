@@ -1,0 +1,33 @@
+diff --git a/include/tinyasr.h b/include/tinyasr.h
+index 2e97db7..21f1c90 100644
+--- a/include/tinyasr.h
++++ b/include/tinyasr.h
+@@ -160,6 +160,8 @@ void tinyasr_session_free(tinyasr_session *s);
+ tinyasr_file *tinyasr_file_new(const tinyasr_models *m, const char *lang, uint32_t beam, char *err, size_t err_len);
+ void tinyasr_file_set_context(tinyasr_file *f, const char *title, const char *description,
+                               const char *caption, float score);
++/* One UTF-8 phrase per line, up to 64. NULL or empty clears biasing. */
++void tinyasr_file_set_phrases(tinyasr_file *f, const char *phrases, float score);
+ void tinyasr_file_push(tinyasr_file *f, const float *pcm, size_t n);
+ void tinyasr_file_finish(tinyasr_file *f);
+ const char *tinyasr_file_lang(const tinyasr_file *f);
+diff --git a/src/ffi.rs b/src/ffi.rs
+index 4d4f8cc..016bdc1 100644
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -534,6 +534,14 @@ pub unsafe extern "C" fn tinyasr_file_set_context(
+     f.f.set_context(&sources, score);
+ }
+-
++
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_file_set_phrases(f: *mut CFile, phrases: *const c_char, score: f32) {
++    // SAFETY: f is null or from tinyasr_file_new; phrases is null or NUL-terminated UTF-8.
++    let Some(f) = (unsafe { f.as_mut() }) else { return };
++    let entries: Vec<_> = unsafe { text(phrases) }.lines().map(str::trim).filter(|s| !s.is_empty()).take(64).collect();
++    f.f.set_context_phrases(&entries, score);
++}
++
+ /// Append `n` samples (16 kHz mono float) to the file transcription.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_file_push(f: *mut CFile, pcm: *const f32, n: usize) {

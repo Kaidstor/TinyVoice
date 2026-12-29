@@ -1,0 +1,176 @@
+#!/usr/bin/swift
+import AppKit
+
+let bundle = ProcessInfo.processInfo.environment["TINYVOICE_BUNDLE_ID"] ?? "org.example.tinyvoice"
+let phone = ProcessInfo.processInfo.environment["TINYVOICE_DEVICE"] ?? ""
+
+struct Problem: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
+func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    AXUIElementCopyAttributeValue(element, key as CFString, &value)
+    return value
+}
+
+func children(_ element: AXUIElement) -> [AXUIElement] {
+    attribute(element, "AXChildren") as? [AXUIElement] ?? []
+}
+
+func words(in element: AXUIElement, depth: Int = 0) -> [String]? {
+    guard depth < 20 else { return nil }
+    let items = children(element)
+    if let end = items.firstIndex(where: {
+        attribute($0, "AXRole") as? String == "AXTextField" && attribute($0, "AXTitle") as? String == "Vocabulary"
+    }) {
+        // Raycast 2 displays each chip as a text group and a remove icon, just before the input.
+        var values: [String] = []
+        for chip in items[..<end].reversed() {
+            let parts = children(chip)
+            if parts.isEmpty && attribute(chip, "AXRole") as? String == "AXGroup" { break }
+            guard parts.count == 2, attribute(parts[1], "AXRole") as? String == "AXImage",
+                  let label = children(parts[0]).first, attribute(label, "AXRole") as? String == "AXStaticText",
+                  let text = attribute(label, "AXValue") as? String, !text.isEmpty else { return nil }
+            values.append(text)
+        }
+        return values.reversed()
+    }
+    for child in items {
+        if let result = words(in: child, depth: depth + 1) { return result }
+    }
+    return nil
+}
+
+func raycast() throws -> [String] {
+    guard AXIsProcessTrusted() else { throw Problem("Для чтения Raycast нужен доступ к Универсальному доступу macOS для терминала или T3 Code.") }
+    let workspace = NSWorkspace.shared
+    let previous = workspace.frontmostApplication
+    let id = "com.raycast.macos"
+    func settings() -> AXUIElement? {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else { return nil }
+        let windows = attribute(AXUIElementCreateApplication(app.processIdentifier), "AXWindows") as? [AXUIElement] ?? []
+        return windows.first { attribute($0, "AXTitle") as? String == "Settings" }
+    }
+    let existing = settings()
+    if let existing, let entries = words(in: existing), !entries.isEmpty { return entries }
+    let wasOpen = existing != nil
+    defer {
+        if !wasOpen, let window = settings(), let close = attribute(window, "AXCloseButton"),
+           CFGetTypeID(close) == AXUIElementGetTypeID(), words(in: window) != nil {
+            AXUIElementPerformAction(close as! AXUIElement, "AXPress" as CFString)
+        }
+        if workspace.frontmostApplication?.bundleIdentifier == id { previous?.activate() }
+    }
+    guard workspace.open(URL(string: "raycast://extensions/raycast/dictation/vocabulary")!) else {
+        throw Problem("Не удалось открыть Raycast Dictation → Vocabulary.")
+    }
+    let deadline = Date().addingTimeInterval(20)
+    var last: [String]?
+    repeat {
+        if let window = settings(), let entries = words(in: window), !entries.isEmpty {
+            if entries == last { return entries }
+            last = entries
+        }
+        Thread.sleep(forTimeInterval: 0.25)
+    } while Date() < deadline
+    throw Problem("Словарь Raycast пуст или окно Vocabulary недоступно. Проверь запрос Run Command в Raycast. Данные iPhone не изменены.")
+}
+
+func device(_ args: [String], terms: String? = nil) throws -> Data {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+    process.arguments = ["devicectl", "device"] + args.prefix(2) + ["--device", phone, "--quiet", "--timeout", "20"] + args.dropFirst(2)
+    if let terms {
+        var env = ProcessInfo.processInfo.environment
+        env["DEVICECTL_CHILD_TINYVOICE_IMPORT_TERMS"] = terms
+        process.environment = env
+    }
+    let output = Pipe()
+    process.standardOutput = output
+    try process.run()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { throw Problem("Не удалось выполнить \(args.prefix(2).joined(separator: " ")). Проверь подключение iPhone, разблокировку и установку TinyVoice.") }
+    return data
+}
+
+func phoneEntries() throws -> [String] {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    _ = try device(["copy", "from", "--domain-type", "appDataContainer", "--domain-identifier", bundle,
+                    "--source", "Library/Preferences/\(bundle).plist", "--destination", file.path])
+    let data = try Data(contentsOf: file)
+    guard let prefs = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+          let text = prefs["terms"] as? String else { throw Problem("Не нашёл сохранённый словарь TinyVoice.") }
+    // Same quoted phrase format as vocabularyEntries in Sources/Engine.swift.
+    let pattern = #/"[^"\r\n]+"|«[^»\r\n]+»|“[^”\r\n]+”|\S+/#
+    let delimiters = CharacterSet(charactersIn: "\"«»“”").union(.whitespaces)
+    return text.matches(of: pattern).map { text[$0.range].trimmingCharacters(in: delimiters) }.filter { !$0.isEmpty }
+}
+
+func protectSession() throws {
+    struct Listing: Decodable {
+        struct Result: Decodable {
+            struct File: Decodable { let relativePath: String }
+            let files: [File]
+        }
+        let result: Result
+    }
+    let data = try device(["info", "files", "--domain-type", "appGroupDataContainer", "--domain-identifier",
+                           "group.\(bundle)", "--no-recurse", "--json-output", "-"])
+    let files = try JSONDecoder().decode(Listing.self, from: data).result.files
+    if files.contains(where: { ["response", "request"].contains($0.relativePath) }) {
+        throw Problem("Есть активная или незавершённая сессия TinyVoice. Заверши диктовку и выключи микрофон в приложении перед синхронизацией.")
+    }
+}
+
+func run() throws {
+    let args = Array(CommandLine.arguments.dropFirst())
+    if args == ["--help"] || args == ["-h"] {
+        print("""
+        tinyvoice-sync          Добавить новые фразы Raycast Dictation в TinyVoice на iPhone.
+                                При наличии новых фраз TinyVoice перезапустится.
+        tinyvoice-sync --check  Только показать расхождения, без записи.
+        tinyvoice-sync --list   Вывести словарь Raycast без подключения к iPhone.
+        Нужны Raycast на Mac, Xcode и подключённый iPhone с отладочной сборкой TinyVoice.
+        Укажите TINYVOICE_DEVICE (UDID) и TINYVOICE_BUNDLE_ID как при сборке.
+        """)
+        return
+    }
+    guard args.isEmpty || args == ["--list"] || args == ["--check"] else { throw Problem("См. tinyvoice-sync --help") }
+    let entries = try raycast()
+    if args == ["--list"] { print(entries.joined(separator: "\n")); return }
+    guard !phone.isEmpty else { throw Problem("Укажите TINYVOICE_DEVICE. Список устройств доступен через xcrun devicectl list devices.") }
+    let before = try phoneEntries()
+    var seen = Set(before.map { $0.lowercased() })
+    let additions = entries.filter { seen.insert($0.lowercased()).inserted }
+    print("Raycast \(entries.count) · TinyVoice \(before.count) · новых фраз \(additions.count)")
+    guard !additions.isEmpty else { return }
+    print(additions.joined(separator: "\n"))
+    guard before.count + additions.count <= 64 else { throw Problem("У TinyASR лимит 64 подсказки. Освободи \(before.count + additions.count - 64) мест в TinyVoice.") }
+    guard additions.allSatisfy({ $0.rangeOfCharacter(from: CharacterSet(charactersIn: "\"«»“”").union(.newlines)) == nil }) else {
+        throw Problem("Кавычки или переносы строк внутри фразы не поддерживаются. Словарь не изменён.")
+    }
+    if args == ["--check"] { return }
+    try protectSession()
+    let payload = additions.map { "\"\($0)\"" }.joined(separator: " ")
+    _ = try device(["process", "launch", "--terminate-existing", bundle], terms: payload)
+    for _ in 0..<4 {
+        Thread.sleep(forTimeInterval: 0.6)
+        let after = try phoneEntries()
+        if after == before + additions {
+            print("На iPhone сохранено \(after.count) фраз, добавлено \(additions.count).")
+            return
+        }
+    }
+    throw Problem("TinyVoice запущен, но сохранение всех фраз не подтверждено. Запусти tinyvoice-sync --check.")
+}
+
+do { try run() }
+catch {
+    let message = (error as? Problem)?.message ?? error.localizedDescription
+    FileHandle.standardError.write(Data("Ошибка: \(message)\n".utf8))
+    exit(1)
+}

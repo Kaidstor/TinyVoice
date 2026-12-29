@@ -1,0 +1,17 @@
+.DS_Store
+.build/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+*.xcuserstate
+*.xcresult/
+*.xcconfig
+*.mobileprovision
+*.p12
+*.log
+*.pcm
+*.aiff
+*.wav
+*.tzf
+*.onnx
+.env*
