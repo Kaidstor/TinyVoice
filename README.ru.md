@@ -10,7 +10,9 @@
   <img src="Docs/Screenshots/comparison.png" width="31%" alt="Сравнение одной записи с подсказками и без">
 </p>
 
-На скриншотах iPhone 13 с настроенным словарём. VoicePad — отдельное приложение для проверки ввода. [Тёмная тема](Docs/Screenshots/home.png).
+На скриншотах iPhone 13 с настроенным словарём. VoicePad — отдельное приложение для проверки ввода.
+
+[Тёмная тема](Docs/Screenshots/home.png) · [Светлая клавиатура](Docs/Screenshots/keyboard-light.png) · [Запись](Docs/Screenshots/recording.png)
 
 ## Как диктовать
 

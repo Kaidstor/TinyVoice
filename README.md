@@ -10,7 +10,9 @@ Offline dictation keyboard for iPhone, built with SwiftUI, UIKit and [TinyASR](h
   <img src="Docs/Screenshots/comparison.png" width="31%" alt="Recognition of the same sample with and without vocabulary hints">
 </p>
 
-The screenshots show an iPhone 13 with a custom vocabulary. VoicePad is a separate text field used for testing. [View light mode](Docs/Screenshots/light.png).
+The screenshots show an iPhone 13 with a custom vocabulary. VoicePad is a separate app used for testing.
+
+[Light mode](Docs/Screenshots/light.png) · [Light keyboard](Docs/Screenshots/keyboard-light.png) · [Recording](Docs/Screenshots/recording.png)
 
 ## Dictate
 
